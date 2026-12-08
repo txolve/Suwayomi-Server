@@ -135,18 +135,25 @@ server.updateMangas = false
 
 ### Authentication
 ```
-server.authMode = "none" # none, basic_auth, simple_login or ui_login
+server.authMode = "none" # none, basic_auth, simple_login, ui_login or oidc
 server.authUsername = "user"
 server.authPassword = "pass"
 server.jwtAudience = "suwayomi-server-api"
 server.jwtTokenExpiry = "5m"
 server.jwtRefreshExpiry = "60d"
+server.oidcIssuer = ""
+server.oidcClientId = ""
+server.oidcClientSecret = ""
+server.oidcScopes = ["openid", "profile", "email"]
+server.oidcRedirectUri = ""
+server.oidcAutoProvision = false
 ```
 - `server.authMode = "none"`: Since v2.1.1867, Suwayomi supports two modes of authentication. Enabling authentication is useful when hosting on a public network/the Internet. If you used the original `server.basicAuth*` variables, it will be automatically migrated.  
   - `basic_auth` configures Suwayomi for [Basic access authentication](https://en.wikipedia.org/wiki/Basic_access_authentication).  
   - `simple_login` works similarly to Basic Authentication, but presents a custom login page. The login is stored via a cookie and needs to be refreshed on every server restart or every 30 minutes.  
   - Starting with v2.1.1894, another mode is available:
     `ui_login` is a new [JWT](https://en.wikipedia.org/wiki/JSON_Web_Token)-based authentication scheme, which tightly integrates with the chosen UI. Instead of restricting access completely, this allows the user to still open the UI (e.g. WebUI). Unlike the other two modes, this means the login page is entirely customizable by the UI. The `jwt*` settings can be used to tune session duration in this mode.
+  - `oidc` delegates login to an external [OpenID Connect](https://openid.net/developers/how-connect-works/) identity provider (e.g. Authentik, Keycloak) and integrates with the multi-user system. See the [SSO section](#sso-single-sign-on-via-oidc) below for provider setup and all related settings.
 - `server.authUsername` the username value that you have to provide when authenticating.
 - `server.authPassword` the password value that you have to provide when authenticating.
 - `server.jwtAudience` is any string to be embedded into the JWT token. See `aud` field in [JWT](https://en.wikipedia.org/wiki/JSON_Web_Token#Standard_fields).
@@ -154,6 +161,52 @@ server.jwtRefreshExpiry = "60d"
 - `server.jwtRefreshExpiry` is the time the refresh token is valid. After it has expired, the user will be prompted to login again; before that, the session can be quietly refreshed using this token. Note the security implication in this: While the access token is valid, the server fully trusts the holder of that token. After the access token has expired, the refresh token can be used to obtain a new access token; only at this time can the session be terminated by the server.
 
 **Note**: Basic access authentication sends username and password in cleartext and is not completely secure over HTTP, it's recommended to pair this feature with a reverse proxy server like nginx and expose the server over HTTPS. Similarly, with `simple_login` and `ui_login`, the credentials are sent in cleartext on login, and the cookie/token is sent with every request. Also your browser caches the credentials/cookie, so you should be careful when accessing the server from non-private devices and use incognito mode.
+
+### SSO (Single Sign-On) via OIDC
+`authMode = "oidc"` delegates authentication to an external [OpenID Connect](https://openid.net/developers/how-connect-works/) provider and connects it to Suwayomi's multi-user system. Users authenticate against the provider; Suwayomi then issues its own session tokens, and each SSO user gets their own library, categories, downloads and settings.
+
+The flow uses the standard Authorization Code Flow (with `state` protection; PKCE and nonce are not yet implemented). Suwayomi acts as a *confidential client*: the client secret is exchanged server-to-server and never reaches the browser. Behind a HTTPS reverse proxy this is safe to use over the Internet.
+
+#### Provider setup
+Create an OIDC application/client in your provider (steps differ per product):
+- **Authentik** (tested shape): *Applications → Create* → *Provider type: OAuth2/OpenID Connect*, redirect URIs/ACS as below, client type confidential. Copy the *Client ID* and *Client Key* into `server.oidcClientId`/`server.oidcClientSecret`. The issuer URL is the *OpenID Configuration Issuer* shown on the provider page, e.g. `https://auth.example.com/application/o/suwayomi/`.
+- The provider must expose `/.well-known/openid-configuration` (all major providers do) and sign tokens with RS256/384/512.
+
+Redirect URI to register in the provider:
+```
+https://<your-suwayomi-host>/api/v1/oidc/callback
+```
+(or `http://localhost:4567/api/v1/oidc/callback` for local testing; mind `server.webUISubpath` — the endpoints are mounted under the same subpath.)
+
+#### Server settings
+```conf
+server.authMode = "oidc"
+server.oidcIssuer = "https://auth.example.com/application/o/suwayomi/"
+server.oidcClientId = "<client id>"
+server.oidcClientSecret = "<client secret>"
+server.oidcScopes = ["openid", "profile", "email"]
+server.oidcRedirectUri = "https://manga.example.com/api/v1/oidc/callback"
+server.oidcAutoProvision = false
+```
+- `server.oidcIssuer` the issuer base URL. Suwayomi fetches the discovery document, authorization, token and JWKS endpoints from it. A trailing slash is fine; the URL is normalized.
+- `server.oidcClientId` / `server.oidcClientSecret` the provider-assigned client credentials.
+- `server.oidcScopes` the scopes to request. `openid` is required; `profile`/`email` provide nicer usernames when auto-provisioning.
+- `server.oidcRedirectUri` the callback URL as registered in the provider. If left empty, it is derived from the `X-Forwarded-Proto`/`X-Forwarded-Host` headers (falling back to the request host), so a correctly configured reverse proxy makes this optional.
+- `server.oidcAutoProvision` if `true`, the first login of an unknown SSO identity automatically creates a local account (with a random, unusable password — local login is never possible for SSO-provisioned accounts) and assigns it the regular-user role. If `false`, identities must be linked to existing accounts first (see below).
+
+#### Linking SSO identities to existing accounts
+With auto-provision disabled, logins for unknown identities are refused. Linking an existing account is done by writing the provider's subject ID (the `sub` claim of the user's id_token) into the account's `OIDC_SUBJECT` column, e.g.:
+
+```sql
+UPDATE USERACCOUNT SET OIDC_SUBJECT = '<subject-id>' WHERE ID = <local-user-id>;
+```
+(H2 and PostgreSQL both exempt NULL values from unique indexes, so one account can be linked while others keep local passwords.)
+
+#### Notes and limitations
+- Session lifetime is governed by the same `server.jwtTokenExpiry`/`server.jwtRefreshExpiry` settings as `ui_login`. SSO only replaces the *login step*; sessions remain Suwayomi-issued JWTs.
+- `server.authUsername`/`server.authPassword` still control the built-in admin account (user id 1) and are **not** used for SSO logins. If you do not want a local admin login while SSO is active, change these to strong random values or link the admin account to an SSO identity.
+- The `oidc-state` CSRF cookie lives in the servlet session, which is stored in memory; a server restart invalidates in-flight logins.
+- Optional: group/role claims from the provider are not yet mapped to Suwayomi roles; every auto-provisioned account gets the regular-user role and an admin grants further rights through the UI.
 
 ### misc
 ```
