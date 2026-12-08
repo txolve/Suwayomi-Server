@@ -38,6 +38,7 @@ import org.eclipse.jetty.ee10.servlet.SessionHandler
 import org.eclipse.jetty.http.HttpCookie
 import org.eclipse.jetty.server.ServerConnector
 import suwayomi.tachidesk.global.GlobalAPI
+import suwayomi.tachidesk.global.impl.util.Jwt
 import suwayomi.tachidesk.graphql.GraphQL
 import suwayomi.tachidesk.graphql.types.AuthMode
 import suwayomi.tachidesk.i18n.LocalizationHelper
@@ -46,6 +47,7 @@ import suwayomi.tachidesk.manga.MangaAPI
 import suwayomi.tachidesk.manga.impl.util.network.isHostUnreachable
 import suwayomi.tachidesk.opds.OpdsAPI
 import suwayomi.tachidesk.server.user.ForbiddenException
+import suwayomi.tachidesk.server.user.OidcClient
 import suwayomi.tachidesk.server.user.UnauthorizedException
 import suwayomi.tachidesk.server.user.UserType
 import suwayomi.tachidesk.server.user.getUserFromContext
@@ -270,8 +272,11 @@ object JavalinSetup {
                     listOf(".png", ".jpg", ".ico").any { ctx.path().endsWith(it) }
             val isPreFlight = ctx.method() == HandlerType.OPTIONS
             val isApi = ctx.path().startsWith(ServerSubpath.maybeAddAsPrefix("/api/"))
+            val isOidcEndpoint =
+                ctx.path() == ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/login") ||
+                    ctx.path() == ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/callback")
 
-            val requiresAuthentication = !isPreFlight && !isPageIcon && !isWebManifest
+            val requiresAuthentication = !isPreFlight && !isPageIcon && !isWebManifest && !isOidcEndpoint
             if (!requiresAuthentication) {
                 return@beforeMatched
             }
@@ -338,8 +343,69 @@ object JavalinSetup {
             }
         }
 
+        // OIDC SSO: browser-facing authorization endpoints. Unlike the REST/GraphQL
+        // surface, these must stay anonymous-accessible in all auth modes.
+        get(ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/login")) { ctx ->
+            if (serverConfig.authMode.value != AuthMode.OIDC) {
+                throw NotFoundResponse()
+            }
+
+            val state = UUID.randomUUID().toString()
+            ctx.sessionAttribute("oidc-state", state)
+            // runBlocking: Javalin handlers are not coroutines; matches beforeMatched usage
+            val metadata = runBlocking { OidcClient.metadata() }
+            ctx.header("Location", OidcClient.authorizationUrl(metadata, state, redirectUri(ctx)))
+            throw RedirectResponse(HttpStatus.SEE_OTHER)
+        }
+
+        get(ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/callback")) { ctx ->
+            if (serverConfig.authMode.value != AuthMode.OIDC) {
+                throw NotFoundResponse()
+            }
+
+            val state = ctx.queryParam("state")
+            val code = ctx.queryParam("code")
+            val error = ctx.queryParam("error")
+            if (error != null) {
+                logger.warn { "OIDC provider returned an error: $error" }
+                throw UnauthorizedResponse()
+            }
+            if (code.isNullOrBlank()) {
+                throw UnauthorizedResponse()
+            }
+
+            val expectedState = ctx.sessionAttribute<String>("oidc-state")
+            ctx.sessionAttribute("oidc-state", null)
+            if (expectedState == null || expectedState != state) {
+                logger.warn { "OIDC callback state mismatch" }
+                throw UnauthorizedResponse()
+            }
+
+            val userId = runBlocking { OidcClient.exchangeForUserId(code, redirectUri(ctx)) }
+            val tokens = runBlocking { Jwt.generateJwt(userId) }
+
+            ctx.req().changeSessionId()
+            val redirect = ctx.queryParam("redirect")
+                ?.takeIf { it.isNotBlank() && URI(it).host == null && URI(it).scheme == null }
+                ?: ServerSubpath.maybeAddAsPrefix("/")
+            ctx.header(
+                "Set-Cookie",
+                "suwayomi-server-token=${tokens.accessToken}; Path=${ServerSubpath.maybeAddAsPrefix("/")}; HttpOnly; SameSite=Lax",
+            )
+            ctx.header("Location", redirect)
+            throw RedirectResponse(HttpStatus.SEE_OTHER)
+        }
+
         defineExceptionHandlers()
     }
+
+    private fun redirectUri(ctx: Context): String =
+        serverConfig.oidcRedirectUri.value.ifBlank {
+            val scheme = ctx.header("X-Forwarded-Proto") ?: "http"
+            // req().serverName is guaranteed non-null; ctx.host() is nullable in Javalin 7
+            val host = ctx.header("X-Forwarded-Host") ?: ctx.host() ?: ctx.req().serverName
+            "$scheme://${host.removeSuffix("/")}${ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/callback")}"
+        }
 
     fun RoutesConfig.defineExceptionHandlers() {
         exception(NullPointerException::class.java) { e, ctx ->

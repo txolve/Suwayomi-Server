@@ -8,6 +8,7 @@ enum class AuthMode {
     BASIC_AUTH,
     SIMPLE_LOGIN,
     UI_LOGIN,
+    OIDC,
     ;
 
     companion object {

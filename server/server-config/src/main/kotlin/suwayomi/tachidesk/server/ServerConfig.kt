@@ -1158,6 +1158,58 @@ class ServerConfig(
         minLength = 1
     )
 
+    // OIDC SSO settings
+    val oidcIssuer: MutableStateFlow<String> by StringSetting(
+        protoNumber = 101,
+        group = SettingGroup.AUTH,
+        privacySafe = false,
+        defaultValue = "",
+        description = "Base URL of the OIDC provider, e.g. https://auth.example.com/application/o/suwayomi/",
+        excludeFromBackup = true,
+    )
+
+    val oidcClientId: MutableStateFlow<String> by StringSetting(
+        protoNumber = 102,
+        group = SettingGroup.AUTH,
+        privacySafe = false,
+        defaultValue = "",
+        excludeFromBackup = true,
+    )
+
+    val oidcClientSecret: MutableStateFlow<String> by StringSetting(
+        protoNumber = 103,
+        group = SettingGroup.AUTH,
+        privacySafe = false,
+        defaultValue = "",
+        excludeFromBackup = true,
+    )
+
+    val oidcScopes: MutableStateFlow<List<String>> by ListSetting<String>(
+        protoNumber = 104,
+        group = SettingGroup.AUTH,
+        privacySafe = true,
+        defaultValue = listOf("openid", "profile", "email"),
+        typeInfo = SettingsRegistry.PartialTypeInfo(specificType = "List<String>"),
+        description = "Scopes to request from the OIDC provider",
+    )
+
+    val oidcRedirectUri: MutableStateFlow<String> by StringSetting(
+        protoNumber = 105,
+        group = SettingGroup.AUTH,
+        privacySafe = true,
+        defaultValue = "",
+        description = "Callback URL registered with the OIDC provider, e.g. https://manga.example.com/api/v1/oidc/callback",
+        excludeFromBackup = true,
+    )
+
+    val oidcAutoProvision: MutableStateFlow<Boolean> by BooleanSetting(
+        protoNumber = 106,
+        group = SettingGroup.AUTH,
+        privacySafe = true,
+        defaultValue = false,
+        description = "Automatically create local accounts on first OIDC login",
+    )
+
     /** ****************************************************************** **/
     /**                                                                    **/
     /**                          Renamed settings                          **/

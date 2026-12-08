@@ -109,6 +109,7 @@ dependencies {
 
     implementation(libs.bcrypt)
     implementation(libs.jwt)
+    implementation(libs.jwks.rsa)
 
     compileOnly(libs.kte)
 }

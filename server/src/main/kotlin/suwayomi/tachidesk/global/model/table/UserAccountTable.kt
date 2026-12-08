@@ -16,4 +16,5 @@ object UserAccountTable : IntIdTable() {
     val username = varchar("username", 64).uniqueIndex()
     val password = varchar("password", 90)
     val sessionVersion = integer("session_version").default(0)
+    val oidcSubject = varchar("oidc_subject", 190).nullable().uniqueIndex()
 }

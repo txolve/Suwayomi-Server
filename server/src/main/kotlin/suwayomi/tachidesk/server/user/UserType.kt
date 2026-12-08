@@ -52,7 +52,7 @@ fun UserType.requireUserWithBasicFallback(ctx: Context): Int =
     }
 
 suspend fun getUserFromToken(token: String?): UserType {
-    if (serverConfig.authMode.value != AuthMode.UI_LOGIN) {
+    if (serverConfig.authMode.value != AuthMode.UI_LOGIN && serverConfig.authMode.value != AuthMode.OIDC) {
         return UserType.Admin(1)
     }
 
@@ -102,6 +102,13 @@ suspend fun getUserFromContext(ctx: Context): UserType {
 
             getUserFromToken(token)
         }
+
+        AuthMode.OIDC -> {
+            val authentication = ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
+            val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
+
+            getUserFromToken(token)
+        }
     }
 }
 
@@ -122,6 +129,14 @@ suspend fun getUserFromWsContext(ctx: WsConnectContext): UserType {
         }
 
         AuthMode.UI_LOGIN -> {
+            val authentication =
+                ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
+            val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
+
+            getUserFromToken(token)
+        }
+
+        AuthMode.OIDC -> {
             val authentication =
                 ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
             val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
