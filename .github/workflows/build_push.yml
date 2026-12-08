@@ -212,7 +212,7 @@ jobs:
       - name: Checkout Preview branch
         uses: actions/checkout@v7
         with:
-          repository: "Suwayomi/Suwayomi-Server-preview"
+          repository: "txolve/Suwayomi-Server-preview"
           ref: main
           path: preview
           token: ${{ secrets.DEPLOY_PREVIEW_TOKEN }}
@@ -245,7 +245,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.DEPLOY_PREVIEW_TOKEN }}
-          repository: "Suwayomi/Suwayomi-Server-preview"
+          repository: "txolve/Suwayomi-Server-preview"
           tag_name:  ${{ steps.GenTagName.outputs.value }}
           files: release/*
 
