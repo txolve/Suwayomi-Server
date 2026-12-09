@@ -23,20 +23,24 @@ import suwayomi.tachidesk.server.database.migration.helpers.toSqlName
  */
 @Suppress("ClassName", "unused")
 class M0069_AddOidcSubject : Migration() {
-    private val userAccountTable = "USERACCOUNT".toSqlName()
-
-    @Language("SQL")
-    private val sql =
-        """
-        ALTER TABLE $userAccountTable
-            ADD COLUMN IF NOT EXISTS OIDC_SUBJECT VARCHAR(190);
-
-        CREATE UNIQUE INDEX IF NOT EXISTS UX_USERACCOUNT_OIDC_SUBJECT
-            ON $userAccountTable(OIDC_SUBJECT);
-        """.trimIndent()
-
+    // NOTE: toSqlName() needs a live transaction (it consults the DB's identifier
+    // manager), so it must not run in a field initializer: the migration runner
+    // reflectively instantiates all migrations before opening a transaction
+    // (M0066 does the same via its lazily-instantiated inner class).
     override fun run() {
         with(TransactionManager.current()) {
+            val userAccountTable = "USERACCOUNT".toSqlName()
+
+            @Language("SQL")
+            val sql =
+                """
+                ALTER TABLE $userAccountTable
+                    ADD COLUMN IF NOT EXISTS OIDC_SUBJECT VARCHAR(190);
+
+                CREATE UNIQUE INDEX IF NOT EXISTS UX_USERACCOUNT_OIDC_SUBJECT
+                    ON $userAccountTable(OIDC_SUBJECT);
+                """.trimIndent()
+
             exec(sql)
             currentDialectMetadata.resetCaches()
         }
