@@ -187,11 +187,12 @@ server.oidcClientSecret = "<client secret>"
 server.oidcScopes = ["openid", "profile", "email"]
 server.oidcRedirectUri = "https://manga.example.com/api/v1/oidc/callback"
 server.oidcAutoProvision = false
+server.oidcDeriveRedirectFromHeaders = false
 ```
 - `server.oidcIssuer` the issuer base URL. Suwayomi fetches the discovery document, authorization, token and JWKS endpoints from it. A trailing slash is fine; the URL is normalized.
 - `server.oidcClientId` / `server.oidcClientSecret` the provider-assigned client credentials.
 - `server.oidcScopes` the scopes to request. `openid` is required; `profile`/`email` provide nicer usernames when auto-provisioning.
-- `server.oidcRedirectUri` the callback URL as registered in the provider. If left empty, it is derived from the `X-Forwarded-Proto`/`X-Forwarded-Host` headers (falling back to the request host), so a correctly configured reverse proxy makes this optional.
+- `server.oidcRedirectUri` the callback URL as registered in the provider. **Required** when `authMode` is `oidc`: deriving it from request headers would allow a forged `Host`/`X-Forwarded-*` header to poison the redirect URI. For unit tests and local development (no reverse proxy normalizing headers) the derivation can be re-enabled with `server.oidcDeriveRedirectFromHeaders = true`.
 - `server.oidcAutoProvision` if `true`, the first login of an unknown SSO identity automatically creates a local account (with a random, unusable password — local login is never possible for SSO-provisioned accounts) and assigns it the regular-user role. If `false`, identities must be linked to existing accounts first (see below).
 
 #### Linking SSO identities to existing accounts

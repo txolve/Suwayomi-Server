@@ -60,6 +60,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.URI
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -351,10 +352,18 @@ object JavalinSetup {
             }
 
             val state = UUID.randomUUID().toString()
-            ctx.sessionAttribute("oidc-state", state)
             // runBlocking: Javalin handlers are not coroutines; matches beforeMatched usage
             val metadata = runBlocking { OidcClient.metadata() }
-            ctx.header("Location", OidcClient.authorizationUrl(metadata, state, redirectUri(ctx)))
+            val uri = redirectUri(ctx)
+            // State rides in a dedicated SameSite=Lax cookie instead of the servlet session:
+            // sessions here are SameSite=Strict, so a session-stored state would never
+            // survive the IdP's cross-site redirect back to the callback endpoint.
+            ctx.header("Location", OidcClient.authorizationUrl(metadata, state, uri))
+            ctx.res().addHeader(
+                "Set-Cookie",
+                "suwayomi-oidc-state=$state; Path=${ServerSubpath.maybeAddAsPrefix("/")}; HttpOnly; SameSite=Lax; Max-Age=600" +
+                    if (isHttps(ctx)) "; Secure" else "",
+            )
             throw RedirectResponse(HttpStatus.SEE_OTHER)
         }
 
@@ -374,9 +383,13 @@ object JavalinSetup {
                 throw UnauthorizedResponse()
             }
 
-            val expectedState = ctx.sessionAttribute<String>("oidc-state")
-            ctx.sessionAttribute("oidc-state", null)
-            if (expectedState == null || expectedState != state) {
+            val expectedState = ctx.cookie("suwayomi-oidc-state")
+            // single use: invalidate the state cookie before validating it
+            ctx.res().addHeader(
+                "Set-Cookie",
+                "suwayomi-oidc-state=; Path=${ServerSubpath.maybeAddAsPrefix("/")}; HttpOnly; SameSite=Lax; Max-Age=0",
+            )
+            if (expectedState == null || !MessageDigest.isEqual(expectedState.toByteArray(), state.orEmpty().toByteArray())) {
                 logger.warn { "OIDC callback state mismatch" }
                 throw UnauthorizedResponse()
             }
@@ -384,13 +397,13 @@ object JavalinSetup {
             val userId = runBlocking { OidcClient.exchangeForUserId(code, redirectUri(ctx)) }
             val tokens = runBlocking { Jwt.generateJwt(userId) }
 
-            ctx.req().changeSessionId()
-            val redirect = ctx.queryParam("redirect")
-                ?.takeIf { it.isNotBlank() && URI(it).host == null && URI(it).scheme == null }
-                ?: ServerSubpath.maybeAddAsPrefix("/")
-            ctx.header(
+            // The session token is a stateless JWT cookie, so unlike simple_login there is
+            // no servlet session id left to rotate on this flow.
+            val redirect = safeRelativeRedirect(ctx.queryParam("redirect"))
+            ctx.res().addHeader(
                 "Set-Cookie",
-                "suwayomi-server-token=${tokens.accessToken}; Path=${ServerSubpath.maybeAddAsPrefix("/")}; HttpOnly; SameSite=Lax",
+                "suwayomi-server-token=${tokens.accessToken}; Path=${ServerSubpath.maybeAddAsPrefix("/")}; HttpOnly; SameSite=Lax" +
+                    if (isHttps(ctx)) "; Secure" else "",
             )
             ctx.header("Location", redirect)
             throw RedirectResponse(HttpStatus.SEE_OTHER)
@@ -399,13 +412,48 @@ object JavalinSetup {
         defineExceptionHandlers()
     }
 
-    private fun redirectUri(ctx: Context): String =
-        serverConfig.oidcRedirectUri.value.ifBlank {
+    // Either the servlet's own TLS flag or a trusted reverse proxy's scheme hint
+    private fun isHttps(ctx: Context): Boolean = ctx.req().isSecure || ctx.header("X-Forwarded-Proto") == "https"
+
+    /**
+     * Only absolute-path-relative targets ("/...", but not "//...") are accepted.
+     * Backslashes and control characters are rejected: browsers treat "\" like "/"
+     * inside URLs, so "/\evil.com" would otherwise become an open redirect to
+     * evil.com. Anything suspicious silently falls back to the UI root.
+     */
+    private fun safeRelativeRedirect(param: String?): String {
+        val fallback = ServerSubpath.maybeAddAsPrefix("/")
+        val candidate = param ?: return fallback
+        if (!candidate.startsWith("/") || candidate.startsWith("//")) return fallback
+        if (candidate.any { it == '\\' || it.code < 0x20 || it.code == 0x7F }) return fallback
+        return candidate
+    }
+
+    /**
+     * The callback URL must come from configuration: deriving it from request
+     * headers lets an attacker poison the authorization redirect_uri via a forged
+     * Host/X-Forwarded-* header. Header derivation remains available behind an
+     * explicit opt-in for unit tests and local development, where no reverse
+     * proxy normalizes those headers.
+     */
+    private fun redirectUri(ctx: Context): String {
+        val configured = serverConfig.oidcRedirectUri.value.trim()
+        if (configured.isNotBlank()) {
+            return configured
+        }
+
+        if (serverConfig.oidcDeriveRedirectFromHeaders.value) {
             val scheme = ctx.header("X-Forwarded-Proto") ?: "http"
             // req().serverName is guaranteed non-null; ctx.host() is nullable in Javalin 7
             val host = ctx.header("X-Forwarded-Host") ?: ctx.host() ?: ctx.req().serverName
-            "$scheme://${host.removeSuffix("/")}${ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/callback")}"
+            return "$scheme://${host.removeSuffix("/")}${ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/callback")}"
         }
+
+        throw IllegalStateException(
+            "server.oidcRedirectUri must be configured when authMode is oidc " +
+                "(or set oidcDeriveRedirectFromHeaders = true for tests/development)",
+        )
+    }
 
     fun RoutesConfig.defineExceptionHandlers() {
         exception(NullPointerException::class.java) { e, ctx ->

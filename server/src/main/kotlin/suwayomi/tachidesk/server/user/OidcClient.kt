@@ -7,6 +7,7 @@ package suwayomi.tachidesk.server.user
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import com.auth0.jwk.JwkException
 import com.auth0.jwk.JwkProvider
 import com.auth0.jwk.JwkProviderBuilder
 import com.auth0.jwt.JWT
@@ -157,8 +158,34 @@ object OidcClient {
                 }
             }
 
-        val claims = verifyIdToken(idToken, metadata.jwksUri)
-        val subject = claims.subject ?: throw JWTVerificationException("id_token carries no subject claim")
+        // Verification failures must surface as 401, not 500: the id_token and its
+        // kid header are attacker-influenced (redirect through the IdP), so any
+        // malformed input belongs in the auth-rejection path. The JWKS fetch rate
+        // limiter caps amplification from garbage kid values.
+        val claims =
+            try {
+                verifyIdToken(idToken, metadata.jwksUri)
+            } catch (e: JwkException) {
+                logger.warn(e) { "Failed to resolve id_token signing key" }
+                throw UnauthorizedException()
+            } catch (e: JWTVerificationException) {
+                logger.warn { "Rejected id_token: ${e.message}" }
+                throw UnauthorizedException()
+            }
+
+        // OIDC Core 3.1.3.7: an id_token addressed to several audiences is only
+        // valid for us when azp names this client. java-jwt's withAudience()
+        // passes on containment, so the multi-audience case needs this explicit
+        // check to prevent token mix-up between clients of the same provider.
+        if (claims.audience.size > 1) {
+            val authorizedParty = claims.getClaim("azp").asString()
+            if (authorizedParty != serverConfig.oidcClientId.value) {
+                logger.warn { "Multi-audience id_token rejected: azp does not name this client" }
+                throw UnauthorizedException()
+            }
+        }
+
+        val subject = claims.subject ?: throw UnauthorizedException()
         val usernameHint = claims.getClaim("preferred_username").asString() ?: claims.getClaim("email").asString()
 
         return linkUserId(subject, usernameHint)

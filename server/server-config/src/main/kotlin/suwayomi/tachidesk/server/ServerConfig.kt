@@ -1210,6 +1210,14 @@ class ServerConfig(
         description = "Automatically create local accounts on first OIDC login",
     )
 
+    val oidcDeriveRedirectFromHeaders: MutableStateFlow<Boolean> by BooleanSetting(
+        protoNumber = 107,
+        group = SettingGroup.AUTH,
+        privacySafe = true,
+        defaultValue = false,
+        description = "Derive the OIDC redirect URI from X-Forwarded-Proto/X-Forwarded-Host headers when oidcRedirectUri is empty (testing/development aid)",
+    )
+
     /** ****************************************************************** **/
     /**                                                                    **/
     /**                          Renamed settings                          **/
