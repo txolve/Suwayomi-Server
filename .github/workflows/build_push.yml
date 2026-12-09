@@ -225,10 +225,10 @@ jobs:
       - name: Checkout Preview branch
         uses: actions/checkout@v7
         with:
-          repository: "txolve/Suwayomi-Server-preview"
-          ref: main
+          repository: "txolve/Suwayomi-Server"
+          ref: master
           path: preview
-          token: ${{ secrets.DEPLOY_PREVIEW_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate Tag Name
         id: GenTagName
