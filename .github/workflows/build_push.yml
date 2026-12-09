@@ -238,28 +238,28 @@ jobs:
           echo "$genTag"
           echo "value=$genTag" >> $GITHUB_OUTPUT
 
-      - name: Create Tag
-        run: |
-          TAG="${{ steps.GenTagName.outputs.value }}"
-          echo "tag: $TAG"
-          cd preview
-          echo "{ \"latest\": \"$TAG\" }" > index.json
-          git add index.json
-          git config --global user.email \
-            "github-actions[bot]@users.noreply.github.com"
-          git config --global user.name "github-actions[bot]"
-          git commit -m "Updated to $TAG"
-          git push origin main
-
-          git tag $TAG
-          git push origin $TAG
+      #- name: Create Tag
+      #  run: |
+      #    TAG="${{ steps.GenTagName.outputs.value }}"
+      #    echo "tag: $TAG"
+      #    cd preview
+      #    echo "{ \"latest\": \"$TAG\" }" > index.json
+      #    git add index.json
+      #    git config --global user.email \
+      #      "github-actions[bot]@users.noreply.github.com"
+      #    git config --global user.name "github-actions[bot]"
+      #    git commit -m "Updated to $TAG"
+      #    git push origin main
+      #
+      #    git tag $TAG
+      #    git push origin $TAG
 
       - name: Upload Preview Release
         uses: softprops/action-gh-release@v3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           repository: "txolve/Suwayomi-Server"
-          tag_name:  ${{ steps.GenTagName.outputs.value }}
+          tag_name:  "nightly"
           files: release/*
           prerelease: true
 
