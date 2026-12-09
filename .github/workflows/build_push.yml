@@ -259,7 +259,7 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           repository: "txolve/Suwayomi-Server"
-          tag_name:  "nightly"
+          tag_name:  "${{ steps.GenTagName.outputs.value }}"
           files: release/*
           prerelease: true
 
