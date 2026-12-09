@@ -200,11 +200,10 @@ jobs:
         with:
           name: macOS-x64
           path: release
-      - uses: actions/download-artifact@v8
-        with:
-          if: false
-          name: macOS-arm64
-          path: release
+#      - uses: actions/download-artifact@v8
+#        with:
+#          name: macOS-arm64
+#          path: release
       - uses: actions/download-artifact@v8
         with:
           name: windows-x64
