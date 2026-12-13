@@ -71,8 +71,13 @@ object OidcClient {
     @Volatile
     private var jwkProvider: JwkProvider? = null
 
+    // The issuer must match the id_token's iss claim EXACTLY, including any
+    // trailing slash - Authentik (and most providers) advertise and sign with
+    // a trailing slash (e.g. ".../application/o/<slug>/"). Do not normalize.
+    // A mismatch here fails verification with a confusing
+    // "iss value doesn't match" that looks like a configuration error.
     private fun issuer(): String {
-        val issuer = serverConfig.oidcIssuer.value.trim().trimEnd('/')
+        val issuer = serverConfig.oidcIssuer.value.trim()
         require(issuer.isNotBlank()) { "server.oidcIssuer is not configured" }
         return issuer
     }
