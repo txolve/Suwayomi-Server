@@ -48,6 +48,14 @@ enum class WebUIFlavor(
         "latestReleaseInfoURL",
         "baseFileName",
     ),
+
+    TXOLVE(
+        "Txolve",
+        "https://github.com/txolve/Suwayomi-WebUI",
+        "https://raw.githubusercontent.com/txolve/Suwayomi-WebUI/master/versionToServerVersionMapping.json",
+        "https://api.github.com/repos/txolve/Suwayomi-WebUI/releases/latest",
+        "Suwayomi-WebUI",
+    ),
     ;
 
     companion object {
