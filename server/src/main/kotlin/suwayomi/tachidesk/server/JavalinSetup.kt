@@ -446,7 +446,8 @@ object JavalinSetup {
             val scheme = ctx.header("X-Forwarded-Proto") ?: "http"
             // req().serverName is guaranteed non-null; ctx.host() is nullable in Javalin 7
             val host = ctx.header("X-Forwarded-Host") ?: ctx.host() ?: ctx.req().serverName
-            return "$scheme://${host.removeSuffix("/")}${ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/callback")}"
+            val prefix = ServerSubpath.maybeAddAsPrefix("/api/v1/oidc/callback")
+            return "$scheme://" + host.removeSuffix("/") + prefix
         }
 
         throw IllegalStateException(

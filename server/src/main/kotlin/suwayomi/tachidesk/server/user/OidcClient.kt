@@ -72,37 +72,34 @@ object OidcClient {
     private var jwkProvider: JwkProvider? = null
 
     // The issuer must match the id_token's iss claim EXACTLY, including any
-    // trailing slash - Authentik (and most providers) advertise and sign with
-    // a trailing slash (e.g. ".../application/o/<slug>/"). Do not normalize.
-    // A mismatch here fails verification with a confusing
-    // "iss value doesn't match" that looks like a configuration error.
-    private fun issuer(): String {
-        val issuer = serverConfig.oidcIssuer.value.trim()
-        require(issuer.isNotBlank()) { "server.oidcIssuer is not configured" }
-        return issuer
-    }
+    // trailing slash - see OidcUrls.parseIssuer for the full contract.
+    private fun issuer(): String = OidcUrls.parseIssuer(serverConfig.oidcIssuer.value)
 
     private fun httpGet(url: String): String =
-        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Request to $url failed with HTTP ${response.code}")
+        httpClient
+            .newCall(
+                Request
+                    .Builder()
+                    .url(url)
+                    .get()
+                    .build(),
+            ).execute()
+            .use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Request to $url failed with HTTP ${response.code}")
+                }
+                response.body?.string() ?: throw IllegalStateException("Response from $url had no body")
             }
-            response.body?.string() ?: throw IllegalStateException("Response from $url had no body")
-        }
 
     // public: the login endpoint builds the redirect URL from the cached metadata
     suspend fun metadata(): ProviderMetadata {
         val issuer = issuer()
         metadata?.takeIf { metadataIssuer == issuer }?.let { return it }
 
-        // Strip the trailing slash for path joining only - the issuer value used
-        // for claim verification (issuer()) must retain it. Blind concatenation
-        // yields a double slash (".../suwayomi//.well-known/...") when the issuer
-        // is configured with its trailing slash, which is the correct form.
-        val discoveryUrl = issuer.trimEnd('/') + "/.well-known/openid-configuration"
-
         return withContext(Dispatchers.IO) {
-            val obj = json.parseToJsonElement(httpGet(discoveryUrl)).jsonObject
+            // OidcUrls.discoveryUrl strips the trailing slash for the join only;
+            // the claim-verification issuer retains it.
+            val obj = json.parseToJsonElement(httpGet(OidcUrls.discoveryUrl(issuer))).jsonObject
             ProviderMetadata(
                 authorizationEndpoint = obj.getValue("authorization_endpoint").jsonPrimitive.content,
                 tokenEndpoint = obj.getValue("token_endpoint").jsonPrimitive.content,
@@ -152,21 +149,35 @@ object OidcClient {
         val idToken =
             withContext(Dispatchers.IO) {
                 val form =
-                    FormBody.Builder()
+                    FormBody
+                        .Builder()
                         .add("grant_type", "authorization_code")
                         .add("code", code)
                         .add("client_id", serverConfig.oidcClientId.value)
                         .add("client_secret", serverConfig.oidcClientSecret.value)
                         .add("redirect_uri", redirectUri)
                         .build()
-                val request = Request.Builder().url(metadata.tokenEndpoint).post(form).build()
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("OIDC token endpoint answered HTTP ${response.code}")
+                val request =
+                    Request
+                        .Builder()
+                        .url(metadata.tokenEndpoint)
+                        .post(form)
+                        .build()
+                httpClient
+                    .newCall(request)
+                    .execute()
+                    .use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("OIDC token endpoint answered HTTP ${response.code}")
+                        }
+                        val body = response.body?.string() ?: throw IllegalStateException("Empty token response")
+                        return@withContext json
+                            .parseToJsonElement(body)
+                            .jsonObject
+                            .getValue("id_token")
+                            .jsonPrimitive
+                            .content
                     }
-                    val body = response.body?.string() ?: throw IllegalStateException("Empty token response")
-                    json.parseToJsonElement(body).jsonObject.getValue("id_token").jsonPrimitive.content
-                }
             }
 
         // Verification failures must surface as 401, not 500: the id_token and its
@@ -240,8 +251,14 @@ object OidcClient {
                     ?.value
 
             when {
-                existingId != null -> existingId
-                serverConfig.oidcAutoProvision.value -> createUser(subject, usernameHint.orEmpty())
+                existingId != null -> {
+                    existingId
+                }
+
+                serverConfig.oidcAutoProvision.value -> {
+                    createUser(subject, usernameHint.orEmpty())
+                }
+
                 else -> {
                     logger.warn { "OIDC login for unlinked subject refused (auto-provision disabled)" }
                     throw UnauthorizedException()
@@ -263,11 +280,12 @@ object OidcClient {
 
         // Random unusable password: SSO-provisioned accounts can never be logged into locally
         val password = Bcrypt.encryptPassword(UUID.randomUUID().toString())
-        val userId = UserAccountTable.insert { insert ->
-            insert[UserAccountTable.username] = username
-            insert[UserAccountTable.password] = password
-            insert[UserAccountTable.oidcSubject] = subject
-        } get UserAccountTable.id
+        val userId =
+            UserAccountTable.insert { insert ->
+                insert[UserAccountTable.username] = username
+                insert[UserAccountTable.password] = password
+                insert[UserAccountTable.oidcSubject] = subject
+            } get UserAccountTable.id
 
         UserRolesTable.insert { insert ->
             insert[UserRolesTable.user] = userId.value
