@@ -24,12 +24,16 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.global.impl.util.Bcrypt
 import suwayomi.tachidesk.global.model.table.UserAccountTable
+import suwayomi.tachidesk.global.model.table.UserPermissionsTable
 import suwayomi.tachidesk.global.model.table.UserRolesTable
+import suwayomi.tachidesk.manga.impl.Category
+import suwayomi.tachidesk.manga.model.table.CategoryTable
 import suwayomi.tachidesk.server.serverConfig
 import java.net.URL
 import java.net.URLEncoder
@@ -272,6 +276,21 @@ object OidcClient {
         UserRolesTable.insert { insert ->
             insert[UserRolesTable.user] = userId.value
             insert[UserRolesTable.role] = UserRole.USER.name
+        }
+
+        // Mirror UserCodeService.createUser: a new user needs a Default category row, or the
+        // category-driven Library view renders nothing (manga still appear in Updates, which
+        // read MANGAUSER directly). Same for the default permission set.
+        CategoryTable.insert {
+            it[CategoryTable.name] = Category.DEFAULT_CATEGORY_NAME
+            it[CategoryTable.isDefault] = true
+            it[CategoryTable.isDefaultCategory] = true
+            it[CategoryTable.user] = userId.value
+        }
+
+        UserPermissionsTable.batchInsert(UserPermission.defaultPermissions) { permission ->
+            this[UserPermissionsTable.user] = userId.value
+            this[UserPermissionsTable.permission] = permission.name
         }
 
         logger.info { "Auto-provisioned OIDC account '$username' (subject $subject)" }
