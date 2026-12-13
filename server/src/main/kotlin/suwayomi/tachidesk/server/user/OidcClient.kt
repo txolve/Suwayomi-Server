@@ -95,8 +95,14 @@ object OidcClient {
         val issuer = issuer()
         metadata?.takeIf { metadataIssuer == issuer }?.let { return it }
 
+        // Strip the trailing slash for path joining only - the issuer value used
+        // for claim verification (issuer()) must retain it. Blind concatenation
+        // yields a double slash (".../suwayomi//.well-known/...") when the issuer
+        // is configured with its trailing slash, which is the correct form.
+        val discoveryUrl = issuer.trimEnd('/') + "/.well-known/openid-configuration"
+
         return withContext(Dispatchers.IO) {
-            val obj = json.parseToJsonElement(httpGet("$issuer/.well-known/openid-configuration")).jsonObject
+            val obj = json.parseToJsonElement(httpGet(discoveryUrl)).jsonObject
             ProviderMetadata(
                 authorizationEndpoint = obj.getValue("authorization_endpoint").jsonPrimitive.content,
                 tokenEndpoint = obj.getValue("token_endpoint").jsonPrimitive.content,
