@@ -613,8 +613,22 @@ object WebInterfaceManager {
                             .awaitSuccess()
                             .body
                             .string()
-                    Json.decodeFromString<JsonObject>(releaseInfoJson)["tag_name"]?.jsonPrimitive?.content
-                        ?: throw Exception("Failed to get the preview version tag")
+                    // the response is either a single release object ("/releases/latest") or a
+                    // list of releases ("/releases?per_page=1"), which also includes prereleases
+                    val releaseInfoElement = Json.parseToJsonElement(releaseInfoJson)
+                    val releaseTagName =
+                        when (releaseInfoElement) {
+                            is JsonObject -> releaseInfoElement["tag_name"]?.jsonPrimitive?.content
+                            is JsonArray ->
+                                releaseInfoElement
+                                    .firstOrNull()
+                                    ?.jsonObject
+                                    ?.get("tag_name")
+                                    ?.jsonPrimitive
+                                    ?.content
+                            else -> null
+                        }
+                    releaseTagName ?: throw Exception("Failed to get the preview version tag")
                 },
             )
         }

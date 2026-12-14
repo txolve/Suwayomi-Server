@@ -53,7 +53,7 @@ enum class WebUIFlavor(
         "Txolve",
         "https://github.com/txolve/Suwayomi-WebUI",
         "https://raw.githubusercontent.com/txolve/Suwayomi-WebUI/master/versionToServerVersionMapping.json",
-        "https://api.github.com/repos/txolve/Suwayomi-WebUI/releases/latest",
+        "https://api.github.com/repos/txolve/Suwayomi-WebUI/releases?per_page=1",
         "Suwayomi-WebUI",
     ),
     ;
