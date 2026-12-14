@@ -137,9 +137,9 @@ jobs:
           appimage, 
           linux-assets, 
           linux-x64, 
-          macOS-x64, 
+#          macOS-x64, 
 #          macOS-arm64, 
-          windows-x64
+#          windows-x64
         ]
 
     name: Make ${{ matrix.name }} release
