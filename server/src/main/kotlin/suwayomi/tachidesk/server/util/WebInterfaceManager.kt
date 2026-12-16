@@ -618,15 +618,22 @@ object WebInterfaceManager {
                     val releaseInfoElement = Json.parseToJsonElement(releaseInfoJson)
                     val releaseTagName =
                         when (releaseInfoElement) {
-                            is JsonObject -> releaseInfoElement["tag_name"]?.jsonPrimitive?.content
-                            is JsonArray ->
+                            is JsonObject -> {
+                                releaseInfoElement["tag_name"]?.jsonPrimitive?.content
+                            }
+
+                            is JsonArray -> {
                                 releaseInfoElement
                                     .firstOrNull()
                                     ?.jsonObject
                                     ?.get("tag_name")
                                     ?.jsonPrimitive
                                     ?.content
-                            else -> null
+                            }
+
+                            else -> {
+                                null
+                            }
                         }
                     releaseTagName ?: throw Exception("Failed to get the preview version tag")
                 },

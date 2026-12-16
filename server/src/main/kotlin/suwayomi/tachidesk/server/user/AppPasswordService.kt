@@ -9,7 +9,7 @@ package suwayomi.tachidesk.server.user
 
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.insertAndGetId
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
@@ -90,11 +90,11 @@ object AppPasswordService {
      */
     fun create(
         userId: Int,
-        name: String,
+        tokenName: String,
     ): IssuedAppPassword =
         transaction {
-            require(name.isNotBlank()) { "Name cannot be blank" }
-            require(name.length <= 255) { "Name too long" }
+            require(tokenName.isNotBlank()) { "Name cannot be blank" }
+            require(tokenName.length <= 255) { "Name too long" }
 
             val tokenPrefix = generateRandomString(TOKEN_PREFIX_LENGTH)
             val secret = generateRandomString(SECRET_LENGTH_CHARS)
@@ -104,18 +104,22 @@ object AppPasswordService {
 
             val id =
                 AppPasswordTable
-                    .insert {
-                        it[user] = userId
-                        it[tokenPrefix] = tokenPrefix
-                        it[tokenHash] = Bcrypt.encryptPassword(token)
-                        it[createdAt] = nowEpoch
-                        it[AppPasswordTable.name] = name
+                    .insertAndGetId {
+                        // NOTE: columns must be qualified here - a bare name like
+                        // tokenPrefix resolves to the LOCAL val (locals shadow the
+                        // table receiver), which the compiler reports as
+                        // "String where Column expected"
+                        it[AppPasswordTable.user] = userId
+                        it[AppPasswordTable.tokenPrefix] = tokenPrefix
+                        it[AppPasswordTable.tokenHash] = Bcrypt.encryptPassword(token)
+                        it[AppPasswordTable.createdAt] = nowEpoch
+                        it[AppPasswordTable.name] = tokenName
                     }.value
 
             IssuedAppPassword(
                 token = token,
                 id = id,
-                name = name,
+                name = tokenName,
                 createdAt = nowEpoch,
             )
         }
