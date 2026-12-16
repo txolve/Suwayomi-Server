@@ -3,7 +3,12 @@ package suwayomi.tachidesk.server.user
 import io.javalin.http.Context
 import io.javalin.http.Header
 import io.javalin.websocket.WsConnectContext
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import suwayomi.tachidesk.global.impl.util.Jwt
+import suwayomi.tachidesk.global.model.table.UserPermissionsTable
+import suwayomi.tachidesk.global.model.table.UserRolesTable
 import suwayomi.tachidesk.graphql.types.AuthMode
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
@@ -96,18 +101,92 @@ suspend fun getUserFromContext(ctx: Context): UserType {
             if (cookieValid()) UserType.Admin(1) else UserType.Visitor
         }
 
-        AuthMode.UI_LOGIN -> {
+        AuthMode.UI_LOGIN, AuthMode.OIDC -> {
             val authentication = ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
             val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
+
+            // App passwords: native reader apps present them as Bearer tokens or as
+            // Basic-auth credentials (username is conventionally the token "name",
+            // password the token itself). SSO accounts carry no password, so this is
+            // their only credential path for non-browser clients.
+            val appPasswordUser = authentication?.let { resolveAppPasswordFromAuthentication(it) }
+            if (appPasswordUser != null) {
+                return appPasswordUser
+            }
+            ctx.basicAuthCredentials()?.let { (basicUsername, basicPassword) ->
+                val patUser = resolveAppPasswordFromBasic(basicUsername, basicPassword)
+                if (patUser != null) {
+                    return patUser
+                }
+            }
+            if (token != null && token.startsWith(AppPasswordService.TOKEN_FORMAT_PREFIX)) {
+                // e.g. "?token=" on image/OPDS URLs where headers are impractical
+                return resolveAppPasswordUser(token) ?: getUserFromToken(token)
+            }
 
             getUserFromToken(token)
         }
+    }
+}
 
-        AuthMode.OIDC -> {
-            val authentication = ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
-            val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
+/**
+ * Extracts an app-password token from the Authorization header when the header is
+ * "Bearer suwayomi_pat_...". Returns null when the header carries something else
+ * (a JWT, Basic credentials, or absent).
+ */
+private fun resolveAppPasswordFromAuthentication(authentication: String): UserType? {
+    if (!authentication.startsWith("Bearer ")) {
+        return null
+    }
+    val candidate = authentication.substringAfter("Bearer ").trim()
+    if (!candidate.startsWith(AppPasswordService.TOKEN_FORMAT_PREFIX)) {
+        return null
+    }
+    return resolveAppPasswordUser(candidate)
+}
 
-            getUserFromToken(token)
+/**
+ * App password presented as Basic credentials. Apps vary in which field they put
+ * the token in; accept either (username, password) arrangement being the token.
+ */
+private fun resolveAppPasswordFromBasic(
+    username: String,
+    password: String,
+): UserType? {
+    if (password.startsWith(AppPasswordService.TOKEN_FORMAT_PREFIX)) {
+        return resolveAppPasswordUser(password)
+    }
+    if (username.startsWith(AppPasswordService.TOKEN_FORMAT_PREFIX)) {
+        return resolveAppPasswordUser(username)
+    }
+    return null
+}
+
+/**
+ * Verifies an app-password token and resolves its owner to a UserType with
+ * roles/permissions loaded from the DB (mirrors what Jwt.verifyJwt rebuilds
+ * from claims, but from the live tables since PATs are stateful credentials).
+ */
+private fun resolveAppPasswordUser(token: String): UserType? {
+    val userId = AppPasswordService.verify(token) ?: return null
+
+    return transaction {
+        val roles =
+            UserRolesTable
+                .selectAll()
+                .where { UserRolesTable.user eq userId }
+                .mapNotNull { row -> UserRole.entries.find { it.name == row[UserRolesTable.role] } }
+
+        val permissions =
+            UserPermissionsTable
+                .selectAll()
+                .where { UserPermissionsTable.user eq userId }
+                .mapNotNull { row -> UserPermission.entries.find { it.name == row[UserPermissionsTable.permission] } }
+
+        if (roles.any { it == UserRole.ADMIN }) {
+            UserType.Admin(id = userId, roles = roles)
+        } else {
+            UserType.User(id = userId, permissions = permissions, roles = roles)
         }
     }
 }
@@ -128,18 +207,23 @@ suspend fun getUserFromWsContext(ctx: WsConnectContext): UserType {
             if (cookieValid()) UserType.Admin(1) else UserType.Visitor
         }
 
-        AuthMode.UI_LOGIN -> {
+        AuthMode.UI_LOGIN, AuthMode.OIDC -> {
             val authentication =
                 ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
             val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
 
-            getUserFromToken(token)
-        }
-
-        AuthMode.OIDC -> {
-            val authentication =
-                ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
-            val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
+            // App passwords over WebSocket: Bearer (graphql-ws connectionParams) or
+            // ?token= on the URL. Basic-auth presentation is NOT supported here:
+            // WsConnectContext does not expose basicAuthCredentials() (Context-only API,
+            // see javalin.io docs; issue #1341) and socket consumers are graphql-ws
+            // clients that speak Bearer anyway.
+            val appPasswordUser = authentication?.let { resolveAppPasswordFromAuthentication(it) }
+            if (appPasswordUser != null) {
+                return appPasswordUser
+            }
+            if (token != null && token.startsWith(AppPasswordService.TOKEN_FORMAT_PREFIX)) {
+                return resolveAppPasswordUser(token) ?: getUserFromToken(token)
+            }
 
             getUserFromToken(token)
         }
