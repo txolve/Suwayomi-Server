@@ -26,6 +26,8 @@ class InfoQuery {
         val github: String,
         val discord: String,
         val platformInfo: PlatformInfo,
+        /** The server's configured [suwayomi.tachidesk.graphql.types.AuthMode], e.g. "OIDC" - used by clients to pick a re-auth strategy */
+        val authMode: String,
     )
 
     fun aboutServer(): AboutServerPayload =
@@ -38,6 +40,7 @@ class InfoQuery {
             BuildConfig.GITHUB,
             BuildConfig.DISCORD,
             PlatformInfo(Platform.current),
+            serverConfig.authMode.value.name,
         )
 
     data class CheckForServerUpdatesPayload(
