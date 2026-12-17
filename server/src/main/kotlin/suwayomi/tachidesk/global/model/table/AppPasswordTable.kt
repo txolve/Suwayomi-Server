@@ -14,7 +14,8 @@ import org.jetbrains.exposed.v1.core.dao.id.IntIdTable
  * App Passwords ("personal access tokens"): per-account credentials that
  * reader apps present via Basic auth (password = the token) or a Bearer
  * token. Selector/verifier scheme: [tokenPrefix] is the O(1) lookup key
- * stored in the clear, [tokenHash] is the bcrypt hash of the secret part.
+ * stored in the clear, [tokenHash] is the bcrypt hash of the FULL token
+ * (suwayomi_pat_<prefix>_<secret>, 65 chars - under bcrypt's 72-byte limit).
  * The full plaintext (`suwayomi_pat_<prefix>_<secret>`) is shown to the
  * user exactly once at creation and never stored.
  */
