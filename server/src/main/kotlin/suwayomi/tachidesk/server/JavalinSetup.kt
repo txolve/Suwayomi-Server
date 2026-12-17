@@ -347,88 +347,6 @@ object JavalinSetup {
             }
         }
 
-        /**
-         * Blocks state-changing requests authenticated solely by the session cookie when the
-         * browser declares them cross-site. SameSite=Lax (required for the OIDC redirect
-         * round-trip) does not stop Lax-cookie POSTs from an attacker's <form>, so this is
-         * the server-side backstop:
-         *
-         * - PASS when a same-origin/same-site indicator matches: Origin header whose
-         *   authority equals the request's Host, or Sec-Fetch-Site in
-         *   {same-origin, same-site, none}.
-         * - PASS (legacy fallback) when Origin and Sec-Fetch-Site are both absent and the
-         *   Referer's authority matches Host - covers older/privacy-hardened browsers that
-         *   strip modern headers but keep Referer.
-         * - FAIL (403) otherwise: cross-site Origin, cross-site Sec-Fetch-Site, or all
-         *   indicators absent at once (a stripped-header browser fingerprint that no
-         *   legitimate client shares with the WebUI, which always sends Origin/Sec-Fetch).
-         *
-         * Only engages in UI_LOGIN/OIDC modes, only for unsafe methods, and never for
-         * requests presenting an Authorization header or Basic credentials. Authority
-         * comparison rather than full-origin: behind a reverse proxy the servlet sees the
-         * internal scheme/port, so comparing scheme+host+port would reject every legitimate
-         * request; Host-vs-Origin-authority stays valid across the proxy hop.
-         */
-        fun enforceSameOriginForCookieAuth(ctx: Context) {
-            val authMode = serverConfig.authMode.value
-            if (authMode != AuthMode.UI_LOGIN && authMode != AuthMode.OIDC) {
-                return
-            }
-            if (ctx.method() == HandlerType.OPTIONS || ctx.method() == HandlerType.GET ||
-                ctx.method() == HandlerType.HEAD
-            ) {
-                return
-            }
-            if (ctx.header(Header.AUTHORIZATION) != null || ctx.basicAuthCredentials() != null) {
-                return
-            }
-            if (ctx.cookie("suwayomi-server-token") == null) {
-                return
-            }
-
-            val hostAuthority = normalizeAuthority(ctx.host())
-            val origin = ctx.header("Origin")
-            val secFetchSite = ctx.header("Sec-Fetch-Site")
-            val referer = ctx.header("Referer")
-
-            val sameOriginByHeader = origin != null && normalizeAuthority(origin) == hostAuthority
-            val sameOriginBySecFetch =
-                secFetchSite != null &&
-                    (secFetchSite == "same-origin" || secFetchSite == "same-site" || secFetchSite == "none")
-            val sameOriginByReferer =
-                origin == null && secFetchSite == null && referer != null &&
-                    run {
-                        val authority = try { URI(referer).authority ?: "" } catch (e: Exception) { null }
-                        authority != null && normalizeAuthority(authority) == hostAuthority
-                    }
-
-            if (!sameOriginByHeader && !sameOriginBySecFetch && !sameOriginByReferer) {
-                logger.warn {
-                    "Blocked cross-site cookie-authenticated ${ctx.method()} to ${ctx.path()} " +
-                        "(origin=$origin secFetchSite=$secFetchSite referer=$referer)"
-                }
-                ctx.status(HttpStatus.FORBIDDEN)
-                throw ForbiddenException()
-            }
-        }
-
-        /**
-         * Strips a trailing/default port (":80", ":443") and lowercases an origin or
-         * Host-style authority string for comparison. Browsers omit default ports in the
-         * Origin header; Host may or may not carry them, and both spellings must compare equal.
-         */
-        fun normalizeAuthority(authority: String): String {
-            val trimmed = authority.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
-            val lowered = trimmed.lowercase(Locale.US)
-            return when {
-                lowered.endsWith(":80") && lowered.startsWith("http:") -> lowered.removeSuffix(":80")
-                lowered.endsWith(":443") && lowered.startsWith("https:") -> lowered.removeSuffix(":443")
-                lowered.endsWith(":80") -> lowered.removeSuffix(":80")
-                lowered.endsWith(":443") -> lowered.removeSuffix(":443")
-                else -> lowered
-            }
-        }
-
         wsBefore {
             it.onConnect { ctx ->
                 ctx.setAttribute(Attribute.TachideskUser, runBlocking { getUserFromWsContext(ctx) })
@@ -505,6 +423,94 @@ object JavalinSetup {
 
     // Either the servlet's own TLS flag or a trusted reverse proxy's scheme hint
     private fun isHttps(ctx: Context): Boolean = ctx.req().isSecure || ctx.header("X-Forwarded-Proto") == "https"
+
+    /**
+     * CSRF backstop for cookie-authenticated unsafe requests (UI_LOGIN/OIDC).
+     *
+     * The JWT session cookie suwayomi-server-token is SameSite=Lax (it must be, to survive
+     * the IdP redirect back), so a cross-site <form> POST ships the cookie and reaches
+     * GraphQL mutations. CORS with allowCredentials=false stops the response from being
+     * read, but the mutation still executes ("blind" CSRF). This guard closes that:
+     *
+     * - PASS when a same-origin/same-site indicator matches: Origin header whose authority
+     *   equals the request's Host, or Sec-Fetch-Site in {same-origin, same-site, none}.
+     * - PASS (legacy fallback) when Origin and Sec-Fetch-Site are both absent and the
+     *   Referer's authority matches Host - covers older/privacy-hardened browsers that
+     *   strip modern headers but keep Referer.
+     * - FAIL (403) otherwise: cross-site Origin, cross-site Sec-Fetch-Site, or all
+     *   indicators absent at once (a stripped-header browser fingerprint that no
+     *   legitimate client shares with the WebUI, which always sends Origin/Sec-Fetch).
+     *
+     * Only engages in UI_LOGIN/OIDC modes, only for unsafe methods, and never for requests
+     * presenting an Authorization header or Basic credentials (reader apps/PATs are native
+     * clients that don't send Origin at all). Authority comparison rather than full-origin:
+     * behind a reverse proxy the servlet sees the internal scheme/port, so comparing
+     * scheme+host+port would reject every legitimate request; Host-vs-Origin-authority
+     * stays valid across the proxy hop.
+     *
+     * Declared at object level (not as a local in defineCore()): local functions must be
+     * declared before their call site within the same body, and beforeMatched sits above
+     * the OIDC handlers where a local would have landed - forward references don't resolve.
+     */
+    private fun enforceSameOriginForCookieAuth(ctx: Context) {
+        val authMode = serverConfig.authMode.value
+        if (authMode != AuthMode.UI_LOGIN && authMode != AuthMode.OIDC) {
+            return
+        }
+        if (ctx.method() == HandlerType.OPTIONS || ctx.method() == HandlerType.GET ||
+            ctx.method() == HandlerType.HEAD
+        ) {
+            return
+        }
+        if (ctx.header(Header.AUTHORIZATION) != null || ctx.basicAuthCredentials() != null) {
+            return
+        }
+        if (ctx.cookie("suwayomi-server-token") == null) {
+            return
+        }
+
+        val hostAuthority = normalizeAuthority(ctx.host())
+        val origin = ctx.header("Origin")
+        val secFetchSite = ctx.header("Sec-Fetch-Site")
+        val referer = ctx.header("Referer")
+
+        val sameOriginByHeader = origin != null && normalizeAuthority(origin) == hostAuthority
+        val sameOriginBySecFetch =
+            secFetchSite != null &&
+                (secFetchSite == "same-origin" || secFetchSite == "same-site" || secFetchSite == "none")
+        val sameOriginByReferer =
+            origin == null && secFetchSite == null && referer != null &&
+                run {
+                    val authority = try { URI(referer).authority ?: "" } catch (e: Exception) { null }
+                    authority != null && normalizeAuthority(authority) == hostAuthority
+                }
+
+        if (!sameOriginByHeader && !sameOriginBySecFetch && !sameOriginByReferer) {
+            logger.warn {
+                "Blocked cross-site cookie-authenticated ${ctx.method()} to ${ctx.path()} " +
+                    "(origin=$origin secFetchSite=$secFetchSite referer=$referer)"
+            }
+            ctx.status(HttpStatus.FORBIDDEN)
+            throw ForbiddenException()
+        }
+    }
+
+    /**
+     * Strips a trailing/default port (":80", ":443") and lowercases an origin or
+     * Host-style authority string for comparison. Browsers omit default ports in the
+     * Origin header; Host may or may not carry them, and both spellings must compare equal.
+     */
+    private fun normalizeAuthority(authority: String): String {
+        val trimmed = authority.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+        val lowered = trimmed.lowercase(Locale.US)
+        return when {
+            lowered.endsWith(":80") && lowered.startsWith("http:") -> lowered.removeSuffix(":80")
+            lowered.endsWith(":443") && lowered.startsWith("https:") -> lowered.removeSuffix(":443")
+            lowered.endsWith(":80") -> lowered.removeSuffix(":80")
+            lowered.endsWith(":443") -> lowered.removeSuffix(":443")
+            else -> lowered
+        }
+    }
 
     /**
      * Only absolute-path-relative targets ("/...", but not "//...") are accepted.
