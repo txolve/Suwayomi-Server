@@ -16,6 +16,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.global.impl.util.Bcrypt
 import suwayomi.tachidesk.global.model.table.AppPasswordTable
 import java.security.SecureRandom
+import java.util.concurrent.Semaphore
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -32,6 +33,14 @@ import kotlin.time.Instant
  */
 object AppPasswordService {
     private val secureRandom = SecureRandom()
+
+    // DoS backstop: bcrypt verification is CPU-expensive (~100ms at cost 12) and runs
+    // on Jetty handler threads. With a known token prefix (leaked from proxy logs when
+    // tokens ride ?token=), an attacker could burn every core with garbage secrets.
+    // tryAcquire instead of acquire: excess attempts fail closed as failed auth rather
+    // than queueing and pinning handler threads, so legit traffic degrades gracefully.
+    private val BCRYPT_PERMITS = maxOf(2, Runtime.getRuntime().availableProcessors() - 1)
+    private val bcryptSemaphore = Semaphore(BCRYPT_PERMITS, true)
 
     // Deliberately alphanumeric-only: "_" is the token delimiter, so base64url's
     // inclusion of "_" in prefix or secret would corrupt token parsing.
@@ -61,6 +70,14 @@ object AppPasswordService {
     )
 
     private fun now(): Instant = Clock.System.now()
+
+    /**
+     * Attempts to reserve one of the [bcryptSemaphore] permits before running the
+     * CPU-expensive bcrypt comparison. Fail-closed: returns false (auth fails) when all
+     * permits are busy, so a garbage-token flood saturates to fast rejections instead
+     * of accumulating hundreds of queued ~100ms bcrypt jobs on handler threads.
+     */
+    private fun bcryptGateAttempt(): Boolean = bcryptSemaphore.tryAcquire()
 
     private fun generateRandomString(length: Int): String {
         require(length > 0)
@@ -141,14 +158,26 @@ object AppPasswordService {
                     .firstOrNull()
             } ?: return null
 
-        if (row[AppPasswordTable.revoked]) {
+        // SECURITY ORDER: bcrypt hash verification BEFORE the revoked check. Checking
+        // revoked first created a timing oracle (fast rejection vs full-cost bcrypt),
+        // letting an attacker distinguish revoked tokens from live ones by latency.
+        // The hash check below is the expensive gate; only after paying it do we honor
+        // the revoked flag. Both the semaphore gate and the null-on-no-permit return
+        // are fail-closed: under bcrypt-flood stress, excess attempts look like failed
+        // auth rather than queueing and pinning Jetty handler threads.
+        val hash = row[AppPasswordTable.tokenHash]
+        if (!bcryptGateAttempt()) {
             return null
         }
-
-        if (!Bcrypt.verify(row[AppPasswordTable.tokenHash], token)) {
+        val hashMatches =
+            try {
+                Bcrypt.verify(hash, token)
+            } finally {
+                bcryptSemaphore.release()
+            }
+        if (!hashMatches || row[AppPasswordTable.revoked]) {
             return null
         }
-
         try {
             transaction {
                 AppPasswordTable

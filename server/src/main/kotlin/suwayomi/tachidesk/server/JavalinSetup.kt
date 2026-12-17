@@ -322,6 +322,12 @@ object JavalinSetup {
             ctx.setAttribute(Attribute.TachideskUser, runBlocking { getUserFromContext(ctx) })
             ctx.setAttribute(Attribute.TachideskBasic, credentialsValid())
 
+            // Referrer-Policy: same-origin - tokens ride ?token= on image/OPDS URLs
+            // (safe methods only, per UserType.kt); without this, a response loaded
+            // with such a URL would leak the full query string - token included - in
+            // the Referer header to any third-party resource or link target.
+            ctx.header("Referrer-Policy", "same-origin")
+
             // CSRF guard for cookie-authenticated unsafe requests (UI_LOGIN/OIDC).
             // The JWT session cookie suwayomi-server-token is SameSite=Lax (it must be, to
             // survive the IdP redirect back), so a cross-site <form> POST ships the cookie

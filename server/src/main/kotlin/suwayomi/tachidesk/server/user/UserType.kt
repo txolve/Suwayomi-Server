@@ -1,6 +1,7 @@
 package suwayomi.tachidesk.server.user
 
 import io.javalin.http.Context
+import io.javalin.http.HandlerType
 import io.javalin.http.Header
 import io.javalin.websocket.WsConnectContext
 import org.jetbrains.exposed.v1.core.eq
@@ -104,6 +105,17 @@ suspend fun getUserFromContext(ctx: Context): UserType {
         AuthMode.UI_LOGIN, AuthMode.OIDC -> {
             val authentication = ctx.header(Header.AUTHORIZATION) ?: ctx.cookie("suwayomi-server-token")
             val token = authentication?.substringAfter("Bearer ") ?: ctx.queryParam("token")
+
+            // SECURITY: query-param tokens are safe-method-only. A ?token= credential
+            // lives in proxy/access logs and browser/app history; if it could authorize
+            // mutations, a leaked log line would grant permanent write access. OPDS
+            // catalogs and image fetches are all GET/HEAD, so no legitimate client
+            // loses functionality. Header/cookie credentials are unaffected.
+            val isSafeMethod = ctx.method() == HandlerType.GET || ctx.method() == HandlerType.HEAD
+            val tokenIsSensitive = ctx.queryParam("token") != null && !isSafeMethod
+            if (tokenIsSensitive) {
+                return UserType.Visitor
+            }
 
             // App passwords: native reader apps present them as Bearer tokens or as
             // Basic-auth credentials (username is conventionally the token "name",
