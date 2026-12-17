@@ -469,7 +469,8 @@ object JavalinSetup {
             return
         }
 
-        val hostAuthority = normalizeAuthority(ctx.host())
+        // ctx.host() is nullable in Javalin 7 (per redirectUri below) - serverName is guaranteed non-null
+        val hostAuthority = normalizeAuthority(ctx.host() ?: ctx.req().serverName)
         val origin = ctx.header("Origin")
         val secFetchSite = ctx.header("Sec-Fetch-Site")
         val referer = ctx.header("Referer")
